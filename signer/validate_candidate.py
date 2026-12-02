@@ -99,7 +99,7 @@ def _archive_members(archive: zipfile.ZipFile) -> tuple[dict[str, zipfile.ZipInf
             _fail("Candidate archive contains an unexpected top-level path.")
         if parts[0] == "release-candidate.json" and (len(parts) != 1 or is_directory):
             _fail("Candidate metadata must be a regular root-level file.")
-        if parts[0] == "dist" and len(parts) < 2:
+        if parts[0] == "dist" and len(parts) < 2 and not is_directory:
             _fail("Candidate dist entry is malformed.")
 
         key = normalized.casefold()
