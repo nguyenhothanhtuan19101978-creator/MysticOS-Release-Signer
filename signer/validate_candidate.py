@@ -147,6 +147,9 @@ def _archive_members(archive: zipfile.ZipFile) -> tuple[dict[str, zipfile.ZipInf
     }
     if not required.issubset(members):
         _fail("Candidate is missing build integrity or provenance metadata.")
+    metadata_files = {path for path in members if path.startswith("release-metadata/")}
+    if metadata_files != required:
+        _fail("Candidate release-metadata directory contains unexpected files.")
     return members, set(members)
 
 

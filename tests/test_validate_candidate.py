@@ -165,6 +165,12 @@ class CandidateIntakeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not cover every regular file"):
             validate_candidate_archive(self.make_archive(entries), expected())
 
+    def test_rejects_unexpected_release_metadata_file(self):
+        entries = fixture()
+        entries["release-metadata/unexpected.json"] = b"unexpected"
+        with self.assertRaisesRegex(ValueError, "release-metadata directory contains unexpected files"):
+            validate_candidate_archive(self.make_archive(entries), expected())
+
     def test_rejects_missing_manifest_file(self):
         entries = fixture()
         del entries["dist/nested/runtime.dat"]
