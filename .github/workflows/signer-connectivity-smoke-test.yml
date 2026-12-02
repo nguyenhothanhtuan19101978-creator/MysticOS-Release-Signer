@@ -1,6 +1,9 @@
 name: MysticOS Candidate Intake Validation
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       run_id:
@@ -36,6 +39,7 @@ jobs:
         run: python3 -m unittest discover -s tests -v
 
       - name: Verify source run, tag, and artifact metadata
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.MYSTICOS_SOURCE_REPO_READ_TOKEN }}
