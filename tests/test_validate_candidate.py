@@ -17,7 +17,11 @@ RUN_ID = "123456789"
 RUN_ATTEMPT = 1
 WORKFLOW_PATH = ".github/workflows/mysticos-signed-release-provenance.yml"
 ARTIFACT_NAME = f"mysticos-candidate-{TAG}-{RUN_ID}-{RUN_ATTEMPT}"
-ASSET = b"fixture bundle asset"
+FILES = {
+    "assets/app.js": b"fixture bundle asset",
+    "favicon.svg": b"<svg/>",
+    "nested/runtime.dat": b"runtime data",
+}
 
 
 def digest(raw):
@@ -26,19 +30,26 @@ def digest(raw):
 
 def fixture():
     integrity = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "algorithm": "sha256",
         "sourceRevision": SOURCE_SHA,
-        "assets": [{
-            "file": "assets/app.js",
-            "hash": digest(ASSET),
-            "bytes": len(ASSET),
-        }],
+        "coverage": {
+            "root": "dist",
+            "excludes": [
+                "mysticos-build-integrity.json",
+                "mysticos-build-provenance.json",
+            ],
+            "fileCount": len(FILES),
+        },
+        "files": [
+            {"file": name, "hash": digest(raw), "bytes": len(raw)}
+            for name, raw in sorted(FILES.items())
+        ],
     }
     integrity_raw = (json.dumps(integrity, indent=2) + "\n").encode()
     provenance = {
-        "schemaVersion": 1,
-        "attestationType": "mysticos-build-provenance-v1",
+        "schemaVersion": 2,
+        "attestationType": "mysticos-build-provenance-v2",
         "sourceRevision": SOURCE_SHA,
         "buildEnvironment": {
             "nodeVersion": "v24.18.0",
@@ -49,7 +60,7 @@ def fixture():
         "integrityManifest": {
             "file": "mysticos-build-integrity.json",
             "sha256": digest(integrity_raw),
-            "verifiedAssetCount": 1,
+            "verifiedFileCount": len(FILES),
         },
     }
     metadata = {
@@ -65,12 +76,13 @@ def fixture():
         "artifactName": ARTIFACT_NAME,
         "createdAt": "2026-12-02T04:00:00.000Z",
     }
-    return {
+    entries = {
         "release-candidate.json": (json.dumps(metadata, indent=2) + "\n").encode(),
         "dist/mysticos-build-integrity.json": integrity_raw,
         "dist/mysticos-build-provenance.json": (json.dumps(provenance, indent=2) + "\n").encode(),
-        "dist/assets/app.js": ASSET,
     }
+    entries.update({"dist/" + name: raw for name, raw in FILES.items()})
+    return entries
 
 
 def expected():
@@ -93,17 +105,22 @@ class CandidateIntakeTests(unittest.TestCase):
         handle.close()
         self.addCleanup(lambda: os.path.exists(handle.name) and os.unlink(handle.name))
         with zipfile.ZipFile(handle.name, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("dist/", b"")
             for name, raw in values.items():
                 archive.writestr(name, raw)
             for info, raw in extra_entries:
                 archive.writestr(info, raw)
         return handle.name
 
-    def test_accepts_candidate_with_matching_run_and_verified_assets(self):
+    def test_accepts_candidate_with_complete_dist_inventory(self):
         result = validate_candidate_archive(self.make_archive(), expected())
         self.assertTrue(result["valid"])
-        self.assertEqual(result["verifiedAssetCount"], 1)
+        self.assertEqual(result["verifiedFileCount"], len(FILES))
         self.assertEqual(result["sourceRevision"], SOURCE_SHA)
+
+    def test_accepts_static_and_nested_non_js_css_files(self):
+        result = validate_candidate_archive(self.make_archive(), expected())
+        self.assertEqual(result["verifiedFileCount"], 3)
 
     def test_rejects_wrong_source_revision_in_candidate_metadata(self):
         entries = fixture()
@@ -122,48 +139,56 @@ class CandidateIntakeTests(unittest.TestCase):
             validate_candidate_archive(self.make_archive(entries), expected())
 
     def test_rejects_path_traversal(self):
-        entries = fixture()
         with self.assertRaisesRegex(ValueError, "unsafe path"):
-            validate_candidate_archive(
-                self.make_archive(entries, [("../escape.txt", b"no")]), expected()
-            )
+            validate_candidate_archive(self.make_archive(extra_entries=[("../escape.txt", b"no")]), expected())
 
     def test_rejects_duplicate_archive_entries(self):
-        entries = fixture()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
-            path = self.make_archive(entries, [("dist/assets/app.js", b"duplicate")])
+            path = self.make_archive(extra_entries=[("dist/assets/app.js", b"duplicate")])
         with self.assertRaisesRegex(ValueError, "duplicate"):
             validate_candidate_archive(path, expected())
 
     def test_rejects_symlink_entries(self):
-        entries = fixture()
         link = zipfile.ZipInfo("dist/assets/link.js")
         link.create_system = 3
         link.external_attr = (0o120777 << 16)
         with self.assertRaisesRegex(ValueError, "symlink or special"):
-            validate_candidate_archive(
-                self.make_archive(entries, [(link, b"target")]), expected()
-            )
+            validate_candidate_archive(self.make_archive(extra_entries=[(link, b"target")]), expected())
 
-    def test_rejects_modified_asset_bytes(self):
+    def test_rejects_modified_static_file_bytes(self):
         entries = fixture()
-        entries["dist/assets/app.js"] = b"tampered"
-        with self.assertRaisesRegex(ValueError, "Asset integrity verification failed"):
+        entries["dist/favicon.svg"] = b"<svg>tampered</svg>"
+        with self.assertRaisesRegex(ValueError, "Dist file integrity verification failed"):
             validate_candidate_archive(self.make_archive(entries), expected())
 
-    def test_rejects_unlisted_emitted_asset(self):
+    def test_rejects_unlisted_file_of_any_extension(self):
         entries = fixture()
-        entries["dist/assets/extra.css"] = b"extra"
-        with self.assertRaisesRegex(ValueError, "does not cover every emitted"):
+        entries["dist/robots.txt"] = b"unlisted"
+        with self.assertRaisesRegex(ValueError, "does not cover every regular file"):
+            validate_candidate_archive(self.make_archive(entries), expected())
+
+    def test_rejects_missing_manifest_file(self):
+        entries = fixture()
+        del entries["dist/nested/runtime.dat"]
+        with self.assertRaisesRegex(ValueError, "does not cover every regular file"):
             validate_candidate_archive(self.make_archive(entries), expected())
 
     def test_rejects_manifest_provenance_digest_mismatch(self):
         entries = fixture()
         integrity = json.loads(entries["dist/mysticos-build-integrity.json"])
-        integrity["assets"][0]["bytes"] += 1
+        integrity["files"][0]["bytes"] += 1
         entries["dist/mysticos-build-integrity.json"] = json.dumps(integrity).encode()
         with self.assertRaisesRegex(ValueError, "manifest bytes do not match"):
+            validate_candidate_archive(self.make_archive(entries), expected())
+
+    def test_rejects_legacy_schema_v1(self):
+        entries = fixture()
+        provenance = json.loads(entries["dist/mysticos-build-provenance.json"])
+        provenance["schemaVersion"] = 1
+        provenance["attestationType"] = "mysticos-build-provenance-v1"
+        entries["dist/mysticos-build-provenance.json"] = json.dumps(provenance).encode()
+        with self.assertRaisesRegex(ValueError, "Unsupported build provenance schema"):
             validate_candidate_archive(self.make_archive(entries), expected())
 
     def test_rejects_missing_provenance(self):
