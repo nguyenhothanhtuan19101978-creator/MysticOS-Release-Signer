@@ -65,7 +65,7 @@ jobs:
           jq -e             --arg repository "$SOURCE_REPOSITORY"             --arg workflow "$EXPECTED_WORKFLOW"             --argjson run_id "$RUN_ID" '
               .id == $run_id and
               .repository.full_name == $repository and
-              .path == $workflow and
+              (.path == $workflow or (.path | startswith($workflow + "@"))) and
               .event == "workflow_dispatch" and
               .status == "completed" and
               .conclusion == "success" and
