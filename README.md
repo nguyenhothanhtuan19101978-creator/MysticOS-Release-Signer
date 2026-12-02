@@ -34,9 +34,23 @@ Repository-level secrets can be referenced by any workflow in Repo B that has ac
 
 Never paste private keys, PATs or other credentials into chat, commits, issues, logs or artifacts.
 
+### Integrity and provenance schema v2
+
+The candidate contract now uses a dist-wide integrity inventory:
+
+- **dist/mysticos-build-integrity.json** has schemaVersion 2, algorithm sha256, sourceRevision, coverage, and files.
+- coverage is exactly { root: "dist", excludes: ["mysticos-build-integrity.json", "mysticos-build-provenance.json"], fileCount }.
+- Each files[] entry is exactly { file, hash, bytes }; file is a normalized relative path beneath dist/, hash is sha256:<64 lowercase hex>, and bytes is the exact byte length.
+- The inventory recursively includes every regular file beneath dist/, including nested directories, JS, CSS, SVG, fonts, images, JSON, text and binary files. It rejects symlinks and non-regular filesystem entries.
+- The integrity and provenance JSON files are the only excluded files: integrity cannot hash itself, and provenance binds the exact integrity-manifest bytes. No other emitted file is excluded.
+- **dist/mysticos-build-provenance.json** is schema v2 (mysticos-build-provenance-v2) and binds the manifest digest plus verifiedFileCount.
+- Repo B accepts only schema v2, validates every listed file's digest and byte count, then compares the manifest set with every regular file in the archive's dist/ tree. Missing, extra, duplicate, unsafe, case-colliding, symlink and special-file entries fail closed.
+
+The detached Ed25519 release-attestation envelope and signing context remain v1 for compatibility; the signed provenance payload is now v2. This schema upgrade does not create a release tag or sign/publish an artifact. Existing v1 candidate artifacts are intentionally rejected by the new intake validator.
+
 ## Current status
 
-Bootstrap repository created. No signing workflow, private key, PAT, or production trust anchor is configured. Documentation has selected Option A, but the signer is not operational. Do not add secrets until intake validation, the signing job, independent verification, negative tests and collaborator/workflow review are complete. Do not treat the repository as operational until the staged implementation and negative tests have passed.
+Candidate intake validator now enforces integrity/provenance schema v2 and full dist/ file coverage. Its CI tests are being verified. No signing workflow, private key, PAT, or production trust anchor is configured; the signer is not operational. Do not add secrets until intake validation, the signing job, independent verification, negative tests and collaborator/workflow review are complete. Do not treat the repository as operational until the staged implementation and negative tests have passed.
 
 ## P5 implementation order
 
