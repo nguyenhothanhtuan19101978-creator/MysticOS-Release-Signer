@@ -165,7 +165,7 @@ class CandidateIntakeTests(unittest.TestCase):
     def test_rejects_unlisted_file_of_any_extension(self):
         entries = fixture()
         entries["dist/robots.txt"] = b"unlisted"
-        with self.assertRaisesRegex(ValueError, "does not cover every regular file"):
+        with self.assertRaisesRegex(ValueError, "references a missing dist file"):
             validate_candidate_archive(self.make_archive(entries), expected())
 
     def test_rejects_missing_manifest_file(self):
