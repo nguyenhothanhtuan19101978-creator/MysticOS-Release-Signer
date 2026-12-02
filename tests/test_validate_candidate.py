@@ -173,24 +173,24 @@ class CandidateIntakeTests(unittest.TestCase):
 
     def test_rejects_manifest_provenance_digest_mismatch(self):
         entries = fixture()
-        integrity = json.loads(entries["dist/mysticos-build-integrity.json"])
+        integrity = json.loads(entries["release-metadata/mysticos-build-integrity.json"])
         integrity["files"][0]["bytes"] += 1
-        entries["dist/mysticos-build-integrity.json"] = json.dumps(integrity).encode()
+        entries["release-metadata/mysticos-build-integrity.json"] = json.dumps(integrity).encode()
         with self.assertRaisesRegex(ValueError, "manifest bytes do not match"):
             validate_candidate_archive(self.make_archive(entries), expected())
 
     def test_rejects_legacy_schema_v1(self):
         entries = fixture()
-        provenance = json.loads(entries["dist/mysticos-build-provenance.json"])
+        provenance = json.loads(entries["release-metadata/mysticos-build-provenance.json"])
         provenance["schemaVersion"] = 1
         provenance["attestationType"] = "mysticos-build-provenance-v1"
-        entries["dist/mysticos-build-provenance.json"] = json.dumps(provenance).encode()
+        entries["release-metadata/mysticos-build-provenance.json"] = json.dumps(provenance).encode()
         with self.assertRaisesRegex(ValueError, "Unsupported build provenance schema"):
             validate_candidate_archive(self.make_archive(entries), expected())
 
     def test_rejects_missing_provenance(self):
         entries = fixture()
-        del entries["dist/mysticos-build-provenance.json"]
+        del entries["release-metadata/mysticos-build-provenance.json"]
         with self.assertRaisesRegex(ValueError, "missing build integrity or provenance"):
             validate_candidate_archive(self.make_archive(entries), expected())
 
