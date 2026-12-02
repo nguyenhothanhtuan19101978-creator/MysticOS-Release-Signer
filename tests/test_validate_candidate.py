@@ -35,10 +35,6 @@ def fixture():
         "sourceRevision": SOURCE_SHA,
         "coverage": {
             "root": "dist",
-            "excludes": [
-                "mysticos-build-integrity.json",
-                "mysticos-build-provenance.json",
-            ],
             "fileCount": len(FILES),
         },
         "files": [
@@ -78,8 +74,8 @@ def fixture():
     }
     entries = {
         "release-candidate.json": (json.dumps(metadata, indent=2) + "\n").encode(),
-        "dist/mysticos-build-integrity.json": integrity_raw,
-        "dist/mysticos-build-provenance.json": (json.dumps(provenance, indent=2) + "\n").encode(),
+        "release-metadata/mysticos-build-integrity.json": integrity_raw,
+        "release-metadata/mysticos-build-provenance.json": (json.dumps(provenance, indent=2) + "\n").encode(),
     }
     entries.update({"dist/" + name: raw for name, raw in FILES.items()})
     return entries
@@ -106,6 +102,7 @@ class CandidateIntakeTests(unittest.TestCase):
         self.addCleanup(lambda: os.path.exists(handle.name) and os.unlink(handle.name))
         with zipfile.ZipFile(handle.name, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("dist/", b"")
+            archive.writestr("release-metadata/", b"")
             for name, raw in values.items():
                 archive.writestr(name, raw)
             for info, raw in extra_entries:

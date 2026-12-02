@@ -27,7 +27,6 @@ HEX_SHA = re.compile(r"^[a-f0-9]{40}$")
 SHA256 = re.compile(r"^sha256:[a-f0-9]{64}$")
 SAFE_PATH_PART = re.compile(r"^[A-Za-z0-9._@+-]+$")
 TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
-EXCLUDED_DIST_FILES = ["mysticos-build-integrity.json", "mysticos-build-provenance.json"]
 
 
 def _fail(message: str) -> None:
@@ -102,10 +101,15 @@ def _archive_members(archive: zipfile.ZipFile) -> tuple[dict[str, zipfile.ZipInf
         parts = normalized.split("/")
         if not normalized or any(part in ("", ".", "..") for part in parts):
             _fail("Candidate archive contains an unsafe path: " + name)
-        if parts[0] not in ("release-candidate.json", "dist"):
+        if parts[0] not in ("release-candidate.json", "dist", "release-metadata"):
             _fail("Candidate archive contains an unexpected top-level path.")
         if parts[0] == "release-candidate.json" and (len(parts) != 1 or is_directory):
             _fail("Candidate metadata must be a regular root-level file.")
+        if parts[0] == "release-metadata":
+            if len(parts) == 1 and not is_directory:
+                _fail("Candidate release-metadata entry is malformed.")
+            if len(parts) > 1 and not all(SAFE_PATH_PART.fullmatch(part) for part in parts[1:]):
+                _fail("Candidate archive contains an invalid release-metadata path.")
         if parts[0] == "dist":
             if len(parts) == 1 and not is_directory:
                 _fail("Candidate dist entry is malformed.")
@@ -138,8 +142,8 @@ def _archive_members(archive: zipfile.ZipFile) -> tuple[dict[str, zipfile.ZipInf
     if "release-candidate.json" not in members:
         _fail("Candidate metadata file is missing.")
     required = {
-        "dist/mysticos-build-integrity.json",
-        "dist/mysticos-build-provenance.json",
+        "release-metadata/mysticos-build-integrity.json",
+        "release-metadata/mysticos-build-provenance.json",
     }
     if not required.issubset(members):
         _fail("Candidate is missing build integrity or provenance metadata.")
@@ -201,8 +205,8 @@ def validate_candidate_archive(archive_path: str, expected: dict[str, Any]) -> d
                 _fail("Candidate metadata does not match GitHub run context: " + key)
         _validate_timestamp(metadata["createdAt"])
 
-        integrity_raw = read_member("dist/mysticos-build-integrity.json", MAX_MANIFEST_SIZE)
-        provenance_raw = read_member("dist/mysticos-build-provenance.json", MAX_PROVENANCE_SIZE)
+        integrity_raw = read_member("release-metadata/mysticos-build-integrity.json", MAX_MANIFEST_SIZE)
+        provenance_raw = read_member("release-metadata/mysticos-build-provenance.json", MAX_PROVENANCE_SIZE)
         integrity = _json_bytes(integrity_raw, "Integrity manifest")
         provenance = _json_bytes(provenance_raw, "Build provenance")
 
@@ -235,11 +239,10 @@ def validate_candidate_archive(archive_path: str, expected: dict[str, Any]) -> d
             _fail("Integrity manifest bytes do not match the provenance digest.")
 
         _exact_keys(integrity, {"schemaVersion", "algorithm", "sourceRevision", "coverage", "files"}, "Integrity manifest")
-        _exact_keys(integrity["coverage"], {"root", "excludes", "fileCount"}, "Integrity coverage")
+        _exact_keys(integrity["coverage"], {"root", "fileCount"}, "Integrity coverage")
         if (integrity["schemaVersion"] != 2 or integrity["algorithm"] != "sha256" or
                 integrity["sourceRevision"] != expected["source_revision"] or
                 integrity["coverage"]["root"] != "dist" or
-                integrity["coverage"]["excludes"] != EXCLUDED_DIST_FILES or
                 not isinstance(integrity["files"], list) or not integrity["files"] or
                 not isinstance(integrity["coverage"]["fileCount"], int) or isinstance(integrity["coverage"]["fileCount"], bool) or
                 integrity["coverage"]["fileCount"] != len(integrity["files"]) or
@@ -250,7 +253,7 @@ def validate_candidate_archive(archive_path: str, expected: dict[str, Any]) -> d
         for entry in integrity["files"]:
             _exact_keys(entry, {"file", "hash", "bytes"}, "Integrity file entry")
             file_name = entry["file"]
-            if not _safe_dist_path(file_name) or file_name in EXCLUDED_DIST_FILES:
+            if not _safe_dist_path(file_name) :
                 _fail("Integrity manifest contains an invalid file path.")
             if file_name in listed_files:
                 _fail("Integrity manifest contains a duplicate file.")
@@ -268,10 +271,7 @@ def validate_candidate_archive(archive_path: str, expected: dict[str, Any]) -> d
 
         actual_dist_files = {
             path[len("dist/"):] for path in file_paths
-            if path.startswith("dist/") and path not in {
-                "dist/mysticos-build-integrity.json",
-                "dist/mysticos-build-provenance.json",
-            }
+            if path.startswith("dist/")
         }
         if actual_dist_files != listed_files:
             _fail("Integrity manifest does not cover every regular file in dist.")
