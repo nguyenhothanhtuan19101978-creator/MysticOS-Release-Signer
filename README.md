@@ -50,7 +50,7 @@ The detached Ed25519 release-attestation envelope and signing context remain v1 
 
 ## Current status
 
-Candidate intake validator now enforces integrity/provenance schema v2 and full dist/ file coverage. Its CI tests are being verified. No signing workflow, private key, PAT, or production trust anchor is configured; the signer is not operational. Do not add secrets until intake validation, the signing job, independent verification, negative tests and collaborator/workflow review are complete. Do not treat the repository as operational until the staged implementation and negative tests have passed.
+Candidate intake validator enforces integrity/provenance schema v2 and complete regular-file coverage for dist/. Repo B CI passed all 13 validator tests on main. Real Repo A candidate-artifact intake remains unverified. No signing workflow, private key, PAT, or production trust anchor is configured; the signer is not operational. Do not add secrets until intake validation, the signing job, independent verification, negative tests and collaborator/workflow review are complete. Do not treat the repository as operational until the staged implementation and negative tests have passed.
 
 ## P5 implementation order
 
