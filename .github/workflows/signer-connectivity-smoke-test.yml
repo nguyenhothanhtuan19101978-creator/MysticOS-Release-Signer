@@ -1,0 +1,200 @@
+name: MysticOS Signer Connectivity Smoke Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful MysticOS candidate workflow run ID
+        required: true
+        type: string
+      release_tag:
+        description: Exact release tag used by the candidate build
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: signer-connectivity-smoke-test
+  cancel-in-progress: false
+
+jobs:
+  verify-candidate-source:
+    name: Verify MysticOS run and candidate artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify source run, tag, and artifact metadata
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.MYSTICOS_READ_TOKEN }}
+          SOURCE_REPOSITORY: nguyenhothanhtuan19101978-creator/MysticOS
+          EXPECTED_WORKFLOW: .github/workflows/mysticos-signed-release-provenance.yml
+          RUN_ID: ${{ inputs.run_id }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::Repository secret MYSTICOS_READ_TOKEN is not configured."
+            exit 1
+          fi
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || {
+            echo "::error::run_id must contain decimal digits only."
+            exit 1
+          }
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || {
+            echo "::error::release_tag is not a supported v-prefixed version tag."
+            exit 1
+          }
+
+          api="https://api.github.com"
+          api_headers=(
+            -H "Accept: application/vnd.github+json"
+            -H "Authorization: Bearer $GH_TOKEN"
+            -H "X-GitHub-Api-Version: 2022-11-28"
+          )
+          api_get() {
+            curl --fail --silent --show-error "${api_headers[@]}" "$1"
+          }
+
+          echo "::group::Verify workflow run identity"
+          run_json="$(api_get "$api/repos/$SOURCE_REPOSITORY/actions/runs/$RUN_ID")"
+          jq -e             --arg repository "$SOURCE_REPOSITORY"             --arg workflow "$EXPECTED_WORKFLOW"             --argjson run_id "$RUN_ID" '
+              .id == $run_id and
+              .repository.full_name == $repository and
+              .path == $workflow and
+              .event == "workflow_dispatch" and
+              .status == "completed" and
+              .conclusion == "success" and
+              (.run_attempt | type == "number" and . >= 1)
+            ' <<< "$run_json" >/dev/null || {
+              echo "::error::Run is not the expected successful manual candidate workflow."
+              exit 1
+            }
+          run_attempt="$(jq -r '.run_attempt' <<< "$run_json")"
+          echo "PASS: run $RUN_ID belongs to $SOURCE_REPOSITORY"
+          echo "PASS: expected workflow completed successfully (attempt $run_attempt)"
+          echo "::endgroup::"
+
+          echo "::group::Resolve release tag independently"
+          tag_json="$(api_get "$api/repos/$SOURCE_REPOSITORY/git/ref/tags/$RELEASE_TAG")"
+          tag_type="$(jq -r '.object.type' <<< "$tag_json")"
+          tag_sha="$(jq -r '.object.sha' <<< "$tag_json")"
+          depth=0
+          while [[ "$tag_type" == "tag" && "$depth" -lt 5 ]]; do
+            tag_object="$(api_get "$api/repos/$SOURCE_REPOSITORY/git/tags/$tag_sha")"
+            tag_type="$(jq -r '.object.type' <<< "$tag_object")"
+            tag_sha="$(jq -r '.object.sha' <<< "$tag_object")"
+            depth=$((depth + 1))
+          done
+          [[ "$tag_type" == "commit" && "$tag_sha" =~ ^[a-f0-9]{40}$ ]] || {
+            echo "::error::Release tag did not resolve to a commit."
+            exit 1
+          }
+          echo "PASS: $RELEASE_TAG resolves to $tag_sha"
+          echo "::endgroup::"
+
+          echo "::group::Locate candidate artifact for this run"
+          artifacts_json="$(api_get "$api/repos/$SOURCE_REPOSITORY/actions/runs/$RUN_ID/artifacts")"
+          artifact_prefix="mysticos-candidate-$RELEASE_TAG-$RUN_ID-"
+          matches="$(jq -c --arg prefix "$artifact_prefix"             '[.artifacts[] | select(.expired == false) | select(.name | startswith($prefix))]'             <<< "$artifacts_json")"
+          match_count="$(jq 'length' <<< "$matches")"
+          [[ "$match_count" -eq 1 ]] || {
+            echo "::error::Expected exactly one unexpired candidate artifact for this run; found $match_count."
+            exit 1
+          }
+          artifact="$(jq -c '.[0]' <<< "$matches")"
+          artifact_id="$(jq -r '.id' <<< "$artifact")"
+          artifact_name="$(jq -r '.name' <<< "$artifact")"
+          artifact_url="$(jq -r '.archive_download_url' <<< "$artifact")"
+          artifact_run_id="$(jq -r '.workflow_run.id // empty' <<< "$artifact")"
+          [[ "$artifact_run_id" == "$RUN_ID" ]] || {
+            echo "::error::Artifact is not associated with the requested workflow run."
+            exit 1
+          }
+          echo "PASS: found $artifact_name (artifact ID $artifact_id)"
+          echo "::endgroup::"
+
+          echo "::group::Inspect candidate ZIP without extracting or executing it"
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+          curl --fail --location --silent --show-error \
+            "${api_headers[@]}" "$artifact_url" \
+            --output "$temp_dir/candidate.zip"
+
+          python3 - "$temp_dir/candidate.zip" "$SOURCE_REPOSITORY" "$RELEASE_TAG" \
+            "$RUN_ID" "$run_attempt" "$tag_sha" "$EXPECTED_WORKFLOW" "$artifact_name" <<'PY'
+          import json
+          import re
+          import sys
+          import zipfile
+
+          (zip_path, expected_repo, expected_tag, expected_run_id,
+           expected_attempt, expected_revision, expected_workflow,
+           expected_artifact) = sys.argv[1:]
+
+          with zipfile.ZipFile(zip_path) as archive:
+              names = archive.namelist()
+              if not names:
+                  raise SystemExit("FAIL: candidate ZIP is empty")
+
+              for name in names:
+                  normalized = name.replace("\\", "/")
+                  if normalized.startswith("/") or any(
+                      part in ("", ".", "..") for part in normalized.rstrip("/").split("/")
+                  ):
+                      raise SystemExit(f"FAIL: unsafe ZIP entry path: {name!r}")
+
+              metadata_paths = [
+                  name for name in names
+                  if name.rstrip("/").split("/")[-1] == "release-candidate.json"
+              ]
+              if len(metadata_paths) != 1:
+                  raise SystemExit(
+                      f"FAIL: expected one release-candidate.json, found {len(metadata_paths)}"
+                  )
+
+              required_suffixes = (
+                  "dist/mysticos-build-integrity.json",
+                  "dist/mysticos-build-provenance.json",
+              )
+              for suffix in required_suffixes:
+                  if not any(name.rstrip("/").endswith(suffix) for name in names):
+                      raise SystemExit(f"FAIL: candidate is missing {suffix}")
+
+              try:
+                  metadata = json.loads(archive.read(metadata_paths[0]))
+              except Exception as exc:
+                  raise SystemExit(f"FAIL: candidate metadata is invalid JSON: {exc}")
+
+          expected = {
+              "schemaVersion": 1,
+              "repository": expected_repo,
+              "tag": expected_tag,
+              "sourceRef": f"refs/tags/{expected_tag}",
+              "sourceRevision": expected_revision,
+              "workflowPath": expected_workflow,
+              "workflowRunId": expected_run_id,
+              "workflowRunAttempt": int(expected_attempt),
+              "artifactName": expected_artifact,
+          }
+          for key, value in expected.items():
+              if metadata.get(key) != value:
+                  raise SystemExit(
+                      f"FAIL: metadata field {key!r} mismatch "
+                      f"(expected {value!r}, got {metadata.get(key)!r})"
+                  )
+
+          if not re.fullmatch(r"[a-fA-F0-9]{40}", str(metadata.get("workflowSha", ""))):
+              raise SystemExit("FAIL: workflowSha is not a full 40-character commit SHA")
+
+          print("PASS: candidate ZIP contains safe entry paths and required manifests")
+          print("PASS: release-candidate.json matches independently queried GitHub run and tag")
+          print(f"PASS: source revision {expected_revision}")
+          PY
+          echo "::endgroup::"
+
+          echo "SMOKE TEST PASS: source run, tag resolution, artifact association, and candidate metadata verified."
